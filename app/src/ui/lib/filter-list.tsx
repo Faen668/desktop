@@ -38,6 +38,12 @@ export interface IFilterListGroup<
 
   /** The items in the group. */
   readonly items: ReadonlyArray<Item>
+
+  /**
+   * Fork: show the header even when the group has no items (a collapsed
+   * group). Ignored while filtering.
+   */
+  readonly keepWhenEmpty?: boolean
 }
 
 interface IFlattenedGroup<T> {
