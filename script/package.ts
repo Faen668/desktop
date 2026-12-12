@@ -10,6 +10,7 @@ import {
   getWindowsIdentifierName,
   getWindowsStandaloneName,
   getWindowsInstallerName,
+  getForkUpdatesURL,
   shouldMakeDelta,
   getUpdatesURL,
   isPublishable,
@@ -114,7 +115,11 @@ function packageWindows() {
     options.remoteReleases = url.toString()
   }
 
-  if (isGitHubActions() && isPublishable()) {
+  if (
+    isGitHubActions() &&
+    isPublishable() &&
+    getForkUpdatesURL() === undefined
+  ) {
     assertNonNullable(process.env.RUNNER_TEMP, 'Missing RUNNER_TEMP env var')
 
     const acsPath = join(process.env.RUNNER_TEMP, 'acs')
