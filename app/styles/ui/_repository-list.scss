@@ -74,6 +74,32 @@
     white-space: nowrap;
   }
 
+  // Fork: collapsible group headers.
+  .repository-group-header {
+    display: flex;
+    align-items: flex-end;
+    height: 100%;
+    cursor: pointer;
+    padding-left: var(--spacing-half);
+
+    .repository-group-chevron {
+      flex-shrink: 0;
+      margin-bottom: 2px;
+      color: var(--text-secondary-color);
+    }
+
+    .filter-list-group-header {
+      flex: 1;
+      min-width: 0;
+      padding-left: var(--spacing-half);
+    }
+
+    .repository-group-count {
+      font-weight: normal;
+      color: var(--text-secondary-color);
+    }
+  }
+
   .new-repository-button {
     flex-shrink: 0;
 
