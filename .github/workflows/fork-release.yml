@@ -172,7 +172,7 @@ jobs:
           [ -n "$releases" ] || { echo "::error::No RELEASES file"; exit 1; }
           dir=$(dirname "$releases")
           files=("$releases")
-          while read -r _ name _; do
+          while read -r _ name _ || [ -n "$name" ]; do
             [ -n "$name" ] || continue
             if [ ! -f "$dir/$name" ]; then
               found=$(find . -maxdepth 2 -name "${name%-full.nupkg}-*-full.nupkg" | head -1)
@@ -181,6 +181,8 @@ jobs:
             fi
             files+=("$dir/$name")
           done < <(tr -d '\r\357\273\277' < "$releases")
+
+          [ "${#files[@]}" -gt 1 ] || { echo "::error::RELEASES names no package"; exit 1; }
 
           exe=$(find . -maxdepth 2 -name 'GitHubDesktopSetup-x64.exe' | head -1)
           msi=$(find . -maxdepth 2 -name 'GitHubDesktopSetup-x64.msi' | head -1)
