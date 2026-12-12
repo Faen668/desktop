@@ -1,0 +1,202 @@
+# Fork: rebuild GitHub Desktop with this fork's patches for every upstream
+# release, and publish it as a release of this fork.
+#
+# Once a day it looks for the newest stable upstream tag (release-X.Y.Z). If
+# this fork has no release for it yet, it puts the fork's own commits (those
+# on `development` that upstream's development branch doesn't have) on top of
+# that tag (leaving out commits that only touch .github), builds the Windows installer, and publishes it as vX.Y.Z-groups.
+# If the patches no longer apply, the run fails and lists the conflicts.
+#
+# Builds point their update feed at this fork's latest release, so an
+# installed copy updates itself from here, never from GitHub's own builds.
+
+name: Fork release
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to build (default the newest release-X.Y.Z)
+        required: false
+        type: string
+      force:
+        description: Rebuild even if a release for it already exists
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+      version: ${{ steps.find.outputs.version }}
+      build: ${{ steps.find.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development
+          fetch-depth: 0
+
+      - name: Find the upstream release
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          git remote add upstream https://github.com/desktop/desktop.git
+          git fetch --quiet --tags upstream development
+
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag=$(git tag -l 'release-*' \
+              | grep -E '^release-[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V | tail -1)
+          fi
+          git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null \
+            || { echo "::error::No tag $tag upstream"; exit 1; }
+
+          version="${tag#release-}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          if [ "$FORCE" != "true" ] && gh release view "v$version-groups" >/dev/null 2>&1; then
+            echo "Release v$version-groups already exists; nothing to do."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Building $tag."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      VERSION: ${{ needs.check.outputs.version }}
+      RELEASE_CHANNEL: production
+      DESKTOP_FORK_UPDATES_URL:
+        https://github.com/${{ github.repository }}/releases/latest/download
+      npm_config_arch: x64
+      TARGET_ARCH: x64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development
+          fetch-depth: 0
+
+      - name: Put the fork's commits on the release tag
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/desktop/desktop.git
+          git fetch --quiet --tags upstream development
+
+          # Commits that only touch .github (like this workflow) stay out of
+          # the build: the workflow token may not push workflow changes.
+          commits=$(git rev-list --reverse --no-merges origin/development \
+            --not upstream/development -- . ':(exclude).github')
+          if [ -z "$commits" ]; then
+            echo "::error::No fork commits found on development"
+            exit 1
+          fi
+          echo "Fork commits:"
+          git log --oneline --no-walk $commits
+
+          git checkout --quiet -b "fork-build/$VERSION" "$TAG"
+          for c in $commits; do
+            if ! git cherry-pick "$c"; then
+              echo "::error::$(git log --format='%h %s' -1 "$c") no longer applies to $TAG. Conflicts in: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
+              git cherry-pick --abort
+              exit 1
+            fi
+          done
+          git submodule update --init --recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
+            vendor/*/package-lock.json
+
+      - name: Install dependencies
+        shell: bash
+        run: npm ci
+
+      - name: Build
+        run: npm run build:prod
+
+      - name: Test the fork's grouping
+        shell: bash
+        run:
+          node script/test.mjs
+          app/test/unit/repositories-list-custom-groups-test.ts
+          app/test/unit/repositories-list-grouping-test.ts
+
+      - name: Package
+        run: npm run package
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          ls -la . installer 2>/dev/null || true
+
+          # Squirrel reads RELEASES and fetches the package it names from the
+          # same folder. The package script renames packages after writing
+          # RELEASES, so give each package the name RELEASES expects too.
+          releases=$(find . -maxdepth 2 -name RELEASES | head -1)
+          [ -n "$releases" ] || { echo "::error::No RELEASES file"; exit 1; }
+          dir=$(dirname "$releases")
+          files=("$releases")
+          while read -r _ name _; do
+            [ -n "$name" ] || continue
+            if [ ! -f "$dir/$name" ]; then
+              found=$(find . -maxdepth 2 -name "${name%-full.nupkg}-*-full.nupkg" | head -1)
+              [ -n "$found" ] || { echo "::error::$name not found"; exit 1; }
+              mv "$found" "$dir/$name"
+            fi
+            files+=("$dir/$name")
+          done < <(tr -d '\r\357\273\277' < "$releases")
+
+          exe=$(find . -maxdepth 2 -name 'GitHubDesktopSetup-x64.exe' | head -1)
+          msi=$(find . -maxdepth 2 -name 'GitHubDesktopSetup-x64.msi' | head -1)
+          [ -n "$exe" ] && files+=("$exe")
+          [ -n "$msi" ] && files+=("$msi")
+
+          upstream_notes="https://github.com/desktop/desktop/releases/tag/$TAG"
+          notes=$(printf '%s\n\n%s\n\n%s\n' \
+            "GitHub Desktop $VERSION with this fork's repository groups." \
+            "Upstream release: $upstream_notes" \
+            "Install with GitHubDesktopSetup-x64.exe. Installed copies update themselves from this fork's latest release.")
+
+          gh release delete "v$VERSION-groups" --yes --cleanup-tag >/dev/null 2>&1 || true
+          git push --force origin "HEAD:refs/heads/fork-build/$VERSION"
+          gh release create "v$VERSION-groups" "${files[@]}" \
+            --target "fork-build/$VERSION" \
+            --title "GitHub Desktop $VERSION (groups)" \
+            --notes "$notes" \
+            --latest
