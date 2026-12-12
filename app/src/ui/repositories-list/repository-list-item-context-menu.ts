@@ -30,6 +30,14 @@ interface IRepositoryListItemContextMenuConfig {
   onShowWorktrees?: (repository: Repository) => void
   onChangeRepositoryAccount: (repository: Repository, login: string) => void
   onShowRepositorySettings: (repository: Repository) => void
+  /** Fork: the existing custom group names, for the Group submenu. */
+  groupNames?: ReadonlyArray<string>
+  /** Fork: the repository's current custom group, if any. */
+  currentGroup?: string
+  /** Fork: move the repository to a group, or out of its group with null. */
+  onMoveToGroup?: (repository: Repository, name: string | null) => void
+  /** Fork: ask for a new group name and move the repository there. */
+  onMoveToNewGroup?: (repository: Repository) => void
 }
 
 export const generateRepositoryListContextMenu = (
@@ -48,6 +56,7 @@ export const generateRepositoryListContextMenu = (
 
   const items: ReadonlyArray<IMenuItem> = [
     ...buildAliasMenuItems(config),
+    ...buildGroupMenuItems(config),
     ...buildWorktreeMenuItems(config),
     ...buildAccountMenuItems(config),
     ...buildRepositorySettingsMenuItems(config),
@@ -115,6 +124,50 @@ const buildAliasMenuItems = (
   }
 
   return items
+}
+
+/** Fork: the Group submenu for moving a repository between custom groups. */
+const buildGroupMenuItems = (
+  config: IRepositoryListItemContextMenuConfig
+): ReadonlyArray<IMenuItem> => {
+  const { repository, onMoveToGroup, onMoveToNewGroup, currentGroup } = config
+
+  if (
+    !(repository instanceof Repository) ||
+    onMoveToGroup === undefined ||
+    onMoveToNewGroup === undefined
+  ) {
+    return []
+  }
+
+  const current = currentGroup?.toLowerCase()
+  const submenu: Array<IMenuItem> = (config.groupNames ?? []).map(name => {
+    const checked = name.toLowerCase() === current
+    return {
+      label: name,
+      type: 'checkbox',
+      checked,
+      action: checked ? undefined : () => onMoveToGroup(repository, name),
+    }
+  })
+
+  if (submenu.length > 0) {
+    submenu.push({ type: 'separator' })
+  }
+
+  submenu.push({
+    label: __DARWIN__ ? 'New Group…' : 'New group…',
+    action: () => onMoveToNewGroup(repository),
+  })
+
+  if (currentGroup !== undefined) {
+    submenu.push({
+      label: __DARWIN__ ? 'Remove from Group' : 'Remove from group',
+      action: () => onMoveToGroup(repository, null),
+    })
+  }
+
+  return [{ label: __DARWIN__ ? 'Move to Group' : 'Move to group', submenu }]
 }
 
 const buildWorktreeMenuItems = (

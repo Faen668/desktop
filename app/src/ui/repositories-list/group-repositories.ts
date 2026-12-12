@@ -15,25 +15,46 @@ import { assertNever } from '../../lib/fatal-error'
 import { isDotCom } from '../../lib/endpoint-capabilities'
 import { Owner } from '../../models/owner'
 import { IAccountIdentity } from '../../models/account'
+import {
+  getCustomGroupKey,
+  IRepositoryGroupsState,
+} from '../../lib/repository-groups'
 
-export type RepositoryListGroup =
-  | {
-      kind: 'recent'
-    }
-  | ({
-      /** Undefined preserves the old heading; null labels it Unassociated. */
-      readonly accountLogin?: string | null
-    } & (
-      | { kind: 'other' }
-      | { kind: 'dotcom'; owner: Owner }
-      | { kind: 'enterprise'; host: string }
-    ))
+/** Fork: display state carried on the group identifier for its header. */
+interface IRepositoryListGroupDisplay {
+  /** Whether the user collapsed this group (its items are hidden). */
+  readonly collapsed?: boolean
+  /** How many repositories the group holds, shown when collapsed. */
+  readonly count?: number
+}
+
+export type RepositoryListGroup = IRepositoryListGroupDisplay &
+  (
+    | {
+        kind: 'recent'
+      }
+    | {
+        /** Fork: a user-made group. */
+        kind: 'custom'
+        readonly name: string
+      }
+    | ({
+        /** Undefined preserves the old heading; null labels it Unassociated. */
+        readonly accountLogin?: string | null
+      } & (
+        | { kind: 'other' }
+        | { kind: 'dotcom'; owner: Owner }
+        | { kind: 'enterprise'; host: string }
+      ))
+  )
 
 const getBaseGroupKey = (group: RepositoryListGroup) => {
   const { kind } = group
   switch (kind) {
     case 'recent':
       return `0:recent`
+    case 'custom':
+      return getCustomGroupKey(group.name)
     case 'dotcom':
       return `1:dotcom:${group.owner.login}`
     case 'enterprise':
@@ -48,7 +69,9 @@ const getBaseGroupKey = (group: RepositoryListGroup) => {
 /** Returns a unique grouping key, comparing account logins case-insensitively. */
 export const getGroupKey = (group: RepositoryListGroup) => {
   const key = getBaseGroupKey(group)
-  return group.kind === 'recent' || group.accountLogin === undefined
+  return group.kind === 'recent' ||
+    group.kind === 'custom' ||
+    group.accountLogin === undefined
     ? key
     : `${key}:${JSON.stringify(group.accountLogin?.toLowerCase() ?? null)}`
 }
@@ -71,8 +94,14 @@ const getHostForRepository = (repo: RepositoryWithGitHubRepository) =>
 
 const getGroupForRepository = (
   repo: Repositoryish,
-  multiAccountEndpoints: ReadonlySet<string>
+  multiAccountEndpoints: ReadonlySet<string>,
+  groupsState: IRepositoryGroupsState | undefined
 ): RepositoryListGroup => {
+  const customName =
+    repo instanceof Repository ? groupsState?.assignments[repo.id] : undefined
+  if (customName !== undefined) {
+    return { kind: 'custom', name: customName }
+  }
   if (repo instanceof Repository && isRepositoryWithGitHubRepository(repo)) {
     const accountLogin = multiAccountEndpoints.has(
       repo.gitHubRepository.endpoint.toLowerCase()
@@ -127,7 +156,9 @@ export function groupRepositories(
   repositories: ReadonlyArray<Repositoryish>,
   localRepositoryStateLookup: ReadonlyMap<number, ILocalRepositoryState>,
   recentRepositories: ReadonlyArray<number>,
-  accounts: ReadonlyArray<IAccountIdentity> = []
+  accounts: ReadonlyArray<IAccountIdentity> = [],
+  groupsState?: IRepositoryGroupsState,
+  filterText: string = ''
 ): ReadonlyArray<IFilterListGroup<IRepositoryListItem, RepositoryListGroup>> {
   const includeRecentGroup = repositories.length > recentRepositoriesThreshold
   const recentSet = includeRecentGroup ? new Set(recentRepositories) : undefined
@@ -150,7 +181,10 @@ export function groupRepositories(
       addToGroup({ kind: 'recent' }, repo)
     }
 
-    addToGroup(getGroupForRepository(repo, multiAccountEndpoints), repo)
+    addToGroup(
+      getGroupForRepository(repo, multiAccountEndpoints, groupsState),
+      repo
+    )
   }
 
   return Array.from(groups)
@@ -159,15 +193,24 @@ export function groupRepositories(
         compare(getBaseGroupKey(x.group), getBaseGroupKey(y.group)) ||
         compare(xKey, yKey)
     )
-    .map(([, { group, repos }]) => ({
-      identifier: group,
-      items: toSortedListItems(
+    .map(([key, { group, repos }]) => {
+      // Fork: a collapsed group keeps its header but hides its items, except
+      // while filtering, so a search still finds repositories inside it.
+      const collapsed =
+        groupsState?.collapsed.includes(key) === true &&
+        filterText.trim().length === 0
+      const items = toSortedListItems(
         group,
         repos,
         localRepositoryStateLookup,
         groups
-      ),
-    }))
+      )
+      return {
+        identifier: { ...group, collapsed, count: repos.length },
+        items: collapsed ? [] : items,
+        keepWhenEmpty: collapsed,
+      }
+    })
 }
 
 // Returns the display title for a repository, which is either the alias
@@ -215,7 +258,8 @@ const toSortedListItems = (
           // already grouped by owner. If the repository is in the 'recent'
           // group and has a duplicate name in any group, we need to
           // disambiguate it.
-          ((groupNames.get(title) ?? 0) > 1 && group.kind === 'enterprise') ||
+          ((groupNames.get(title) ?? 0) > 1 &&
+            (group.kind === 'enterprise' || group.kind === 'custom')) ||
           ((allNames.get(title) ?? 0) > 1 && group.kind === 'recent'),
         aheadBehind: repoState?.aheadBehind ?? null,
         changedFilesCount: repoState?.changedFilesCount ?? 0,
