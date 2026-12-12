@@ -135,7 +135,20 @@ export function getDistArchitecture(): 'arm64' | 'x64' {
   return 'x64'
 }
 
+/**
+ * Fork: builds made by the fork's release workflow set this to the fork's
+ * own update feed, so they update from the fork's releases (not GitHub's),
+ * and skip GitHub-only steps such as signing and delta packages.
+ */
+export const getForkUpdatesURL = () =>
+  process.env.DESKTOP_FORK_UPDATES_URL?.trim() || undefined
+
 export function getUpdatesURL() {
+  const forkUpdatesURL = getForkUpdatesURL()
+  if (forkUpdatesURL !== undefined) {
+    return forkUpdatesURL
+  }
+
   // It is also possible to use a `x64/` path, but for now we'll leave the
   // original URL without architecture in it (which will still work for
   // compatibility reasons) in case anything goes wrong until we have everything
@@ -147,7 +160,10 @@ export function getUpdatesURL() {
 export function shouldMakeDelta() {
   // Only production and beta channels include deltas. Test releases aren't
   // necessarily sequential so deltas wouldn't make sense.
-  return ['production', 'beta'].includes(getChannel())
+  return (
+    getForkUpdatesURL() === undefined &&
+    ['production', 'beta'].includes(getChannel())
+  )
 }
 
 /**
