@@ -42,7 +42,7 @@ jobs:
       version: ${{ steps.find.outputs.version }}
       build: ${{ steps.find.outputs.build }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: development
           fetch-depth: 0
@@ -71,7 +71,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-          if [ "$FORCE" != "true" ] && gh release view "v$version-groups" >/dev/null 2>&1; then
+          if [ "$FORCE" != "true" ] && gh release view -R "$GITHUB_REPOSITORY" "v$version-groups" >/dev/null 2>&1; then
             echo "Release v$version-groups already exists; nothing to do."
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
@@ -93,7 +93,7 @@ jobs:
       npm_config_arch: x64
       TARGET_ARCH: x64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: development
           fetch-depth: 0
@@ -127,11 +127,11 @@ jobs:
           done
           git submodule update --init --recursive
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -193,9 +193,9 @@ jobs:
             "Upstream release: $upstream_notes" \
             "Install with GitHubDesktopSetup-x64.exe. Installed copies update themselves from this fork's latest release.")
 
-          gh release delete "v$VERSION-groups" --yes --cleanup-tag >/dev/null 2>&1 || true
+          gh release delete -R "$GITHUB_REPOSITORY" "v$VERSION-groups" --yes --cleanup-tag >/dev/null 2>&1 || true
           git push --force origin "HEAD:refs/heads/fork-build/$VERSION"
-          gh release create "v$VERSION-groups" "${files[@]}" \
+          gh release create -R "$GITHUB_REPOSITORY" "v$VERSION-groups" "${files[@]}" \
             --target "fork-build/$VERSION" \
             --title "GitHub Desktop $VERSION (groups)" \
             --notes "$notes" \
